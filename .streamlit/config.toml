@@ -1,0 +1,5 @@
+[server]
+maxUploadSize = 1536
+
+[client]
+showErrorDetails = true

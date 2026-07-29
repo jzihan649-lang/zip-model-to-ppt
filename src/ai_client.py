@@ -11,6 +11,7 @@ PROVIDER_PREFIX = {
     "groq": "GROQ",
     "ark": "ARK",
     "minimax": "MINIMAX",
+    "deepseek": "DEEPSEEK",
     "custom": "CUSTOM",
 }
 
@@ -18,12 +19,14 @@ PROVIDER_PREFIX = {
 DEFAULT_BASE_URL = {
     "groq": "https://api.groq.com/openai/v1",
     "ark": "https://ark.cn-beijing.volces.com/api/v3",
+    "deepseek": "https://api.deepseek.com",
 }
 
 
 DEFAULT_MODEL = {
     "openai": "gpt-4.1-mini",
     "groq": "llama-3.1-8b-instant",
+    "deepseek": "deepseek-v4-flash",
 }
 
 

@@ -96,7 +96,7 @@ def render_download_buttons(result: dict[str, str]) -> None:
 
 with st.sidebar:
     st.header("配置")
-    provider_options = ["openai", "ark", "groq", "minimax", "custom"]
+    provider_options = ["openai", "ark", "groq", "deepseek", "minimax", "custom"]
     default_provider = normalize_provider(os.getenv("AI_PROVIDER", "openai"))
     provider_index = provider_options.index(default_provider) if default_provider in provider_options else 0
     provider = st.selectbox("AI 服务商", provider_options, index=provider_index)
@@ -105,6 +105,8 @@ with st.sidebar:
         default_model = os.getenv("ARK_MODEL", "")
     elif provider == "groq":
         default_model = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
+    elif provider == "deepseek":
+        default_model = os.getenv("DEEPSEEK_MODEL", "deepseek-v4-flash")
     else:
         default_model = ai_default_model(provider)
 
@@ -112,7 +114,7 @@ with st.sidebar:
     current_prefix = provider_prefix(provider)
     api_key_input = st.text_input("API Key（留空则使用 .env）", type="password")
     base_url_input = st.text_input(
-        "Base URL（MiniMax/自定义接口通常必填）",
+        "Base URL（MiniMax/自定义接口通常必填，DeepSeek 可留默认）",
         value=provider_base_url(provider),
         placeholder="例如：https://.../v1",
     )
@@ -140,6 +142,8 @@ with st.sidebar:
         st.caption("使用火山方舟 OpenAI-compatible API。网页输入为空时读取 .env 的 ARK_API_KEY / ARK_MODEL。")
     elif provider == "groq":
         st.caption("使用 Groq OpenAI-compatible API。网页输入为空时读取 .env 的 GROQ_API_KEY / GROQ_MODEL。")
+    elif provider == "deepseek":
+        st.caption("使用 DeepSeek OpenAI-compatible API。网页输入为空时读取 .env 的 DEEPSEEK_API_KEY / DEEPSEEK_MODEL，默认 Base URL 为 https://api.deepseek.com。")
     elif provider == "minimax":
         st.caption("使用 MiniMax 或兼容 OpenAI 格式的 MiniMax 接口。通常需要填写 API Key、Base URL 和模型名。")
     elif provider == "custom":

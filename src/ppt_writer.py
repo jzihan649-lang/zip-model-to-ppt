@@ -14,6 +14,15 @@ from src.models import ContentPlan, PagePlan
 
 
 EMU_PER_INCH = 914400
+BODY_FONT_NAME = "Microsoft YaHei"
+BODY_MIN_FONT_SIZE = 15
+BODY_MAX_FONT_SIZE = 18
+TABLE_FONT_NAME = "Microsoft YaHei"
+TABLE_MIN_FONT_SIZE = 12
+TABLE_MAX_FONT_SIZE = 16
+TIMELINE_CAPTION_FONT_NAME = "Microsoft YaHei"
+TIMELINE_CAPTION_MIN_FONT_SIZE = 12
+TIMELINE_CAPTION_MAX_FONT_SIZE = 16
 
 
 def _apply_guarded_layout(plan: PagePlan, layout_item: dict | None) -> None:
@@ -130,8 +139,14 @@ def fill_ppt_template(
             body_shape = content_shapes[0]
         written_shapes = []
         if content_shapes and body_text:
-            preferred = 12 if plan.slots.extra_tables else 15
-            written_shapes = _fill_content_shapes(content_shapes, body_text, preferred_size=preferred, min_size=9)
+            written_shapes = _fill_content_shapes(
+                content_shapes,
+                body_text,
+                preferred_size=BODY_MIN_FONT_SIZE,
+                min_size=BODY_MIN_FONT_SIZE,
+                font_name=BODY_FONT_NAME,
+                max_size=BODY_MAX_FONT_SIZE,
+            )
 
         keep_elements = {_shape_element(title_shape)}
         keep_elements.update(_shape_element(shape) for shape in written_shapes)
@@ -244,7 +259,14 @@ def _cover_subtitle_text(plan: PagePlan) -> str:
     return clean_body[:80]
 
 
-def _fill_content_shapes(shapes: list, text: str, preferred_size: int, min_size: int) -> list:
+def _fill_content_shapes(
+    shapes: list,
+    text: str,
+    preferred_size: int,
+    min_size: int,
+    font_name: str | None = None,
+    max_size: int | None = None,
+) -> list:
     clean = _sanitize_text(text)
     if not clean:
         return []
@@ -252,7 +274,16 @@ def _fill_content_shapes(shapes: list, text: str, preferred_size: int, min_size:
     written = []
     for shape, part in zip(shapes, parts):
         if part:
-            _set_text_fit(shape, part, bold=False, preferred_size=preferred_size, min_size=min_size, allow_truncate=False)
+            _set_text_fit(
+                shape,
+                part,
+                bold=False,
+                preferred_size=preferred_size,
+                min_size=min_size,
+                allow_truncate=False,
+                font_name=font_name,
+                max_size=max_size,
+            )
             written.append(shape)
     for shape in shapes[len(parts) :]:
         if _looks_like_prompt(_shape_text(shape)) or _looks_like_template_instruction(_shape_text(shape)):
@@ -432,7 +463,14 @@ def _add_timeline_caption(slide, circle, event: str) -> None:
     width = int(circle.width * 1.7)
     height = int(0.58 * EMU_PER_INCH)
     box = slide.shapes.add_textbox(left, top, width, height)
-    _set_text_fit(box, event, bold=False, preferred_size=8, min_size=6)
+    _set_text_fit(
+        box,
+        event,
+        bold=False,
+        preferred_size=min(TIMELINE_CAPTION_MAX_FONT_SIZE, TIMELINE_CAPTION_MIN_FONT_SIZE),
+        min_size=TIMELINE_CAPTION_MIN_FONT_SIZE,
+        font_name=TIMELINE_CAPTION_FONT_NAME,
+    )
 
 
 def _clear_existing_timeline(slide, circles: list) -> None:
@@ -748,7 +786,8 @@ def _add_table_title(slide, title: str, left: int, top: int, width: int) -> None
     frame.clear()
     run = frame.paragraphs[0].add_run()
     run.text = title
-    run.font.size = Pt(10)
+    run.font.name = TABLE_FONT_NAME
+    run.font.size = Pt(TABLE_MIN_FONT_SIZE)
     run.font.bold = True
 
 
@@ -761,8 +800,8 @@ def _add_table(slide, rows: list[list[str]], left: int, top: int, width: int, he
         for c in range(col_count):
             value = row[c] if c < len(row) else ""
             cell = table.cell(r, c)
-            size = 4.8 if row_count > 30 else (5.6 if row_count > 22 else (6.2 if row_count > 16 else 7.5))
-            style = {**(default_style or {}), "size": Pt(size), "bold": r == 0}
+            size = max(TABLE_MIN_FONT_SIZE, 4.8 if row_count > 30 else (5.6 if row_count > 22 else (6.2 if row_count > 16 else 7.5)))
+            style = {**(default_style or {}), "name": TABLE_FONT_NAME, "size": Pt(size), "bold": r == 0}
             _set_cell_text(cell, value, style)
 
 
@@ -1074,9 +1113,13 @@ def _set_cell_text(cell, text: str, style: dict) -> None:
     paragraph = frame.paragraphs[0]
     run = paragraph.add_run()
     run.text = _sanitize_text(text)
-    if style.get("name"):
-        run.font.name = style["name"]
-    run.font.size = style.get("size") or Pt(9)
+    run.font.name = TABLE_FONT_NAME
+    size = style.get("size") or Pt(TABLE_MIN_FONT_SIZE)
+    if getattr(size, "pt", TABLE_MIN_FONT_SIZE) < TABLE_MIN_FONT_SIZE:
+        size = Pt(TABLE_MIN_FONT_SIZE)
+    if getattr(size, "pt", TABLE_MAX_FONT_SIZE) > TABLE_MAX_FONT_SIZE:
+        size = Pt(TABLE_MAX_FONT_SIZE)
+    run.font.size = size
     for attr in ("bold", "italic", "underline"):
         if style.get(attr) is not None:
             setattr(run.font, attr, style[attr])
@@ -1249,9 +1292,23 @@ def _is_tiny_label_shape(shape) -> bool:
     return width_in < 1.0 or height_in < 0.25
 
 
-def _set_text_fit(shape, text: str, bold: bool, preferred_size: int, min_size: int, allow_truncate: bool = True) -> None:
+def _set_text_fit(
+    shape,
+    text: str,
+    bold: bool,
+    preferred_size: int,
+    min_size: int,
+    allow_truncate: bool = True,
+    font_name: str | None = None,
+    max_size: int | None = None,
+) -> None:
     clean = _sanitize_text(text)
+    if max_size is not None:
+        preferred_size = min(preferred_size, max_size)
+        min_size = min(min_size, max_size)
     font_size = _fit_font_size(shape, clean, preferred_size, min_size)
+    if max_size is not None:
+        font_size = min(font_size, max_size)
     if allow_truncate:
         clean = _truncate_to_capacity(shape, clean, font_size)
     style = _first_text_shape_style(shape)
@@ -1274,6 +1331,8 @@ def _set_text_fit(shape, text: str, bold: bool, preferred_size: int, min_size: i
         run = paragraph.add_run()
         run.text = line
         _apply_run_style(run, style, fallback_size=font_size)
+        if font_name:
+            run.font.name = font_name
         run.font.size = Pt(font_size)
         run.font.bold = bold if idx == 0 else (style.get("bold") if style.get("bold") is not None else False)
 

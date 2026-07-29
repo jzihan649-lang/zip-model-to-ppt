@@ -31,6 +31,19 @@ ARK_MODEL=你的方舟推理接入点ID或模型ID
 
 注意：`ARK_MODEL` 通常不是通用模型展示名，而是你在火山方舟控制台创建/开通的推理接入点 ID 或控制台要求填写的模型 ID。
 
+## 使用 DeepSeek
+
+DeepSeek 可按 OpenAI-compatible API 调用。`.env` 可这样配置：
+
+```text
+AI_PROVIDER=deepseek
+DEEPSEEK_API_KEY=你的DeepSeek API Key
+DEEPSEEK_BASE_URL=https://api.deepseek.com
+DEEPSEEK_MODEL=deepseek-v4-flash
+```
+
+也可以在 Streamlit 侧边栏选择 `deepseek`，直接输入 API Key 和模型名。
+
 ## 当前流程
 
 ```text
@@ -47,7 +60,7 @@ ARK_MODEL=你的方舟推理接入点ID或模型ID
 
 ## 输入建议
 
-- zip 解压后控制在 500MB 以内；Streamlit 上传上限默认配置为 512MB。
+- zip 上传上限默认配置为 1.5GB；建议解压后资料量尽量控制在 500MB 左右，避免 OCR 和 AI 处理时间过长。
 - PPT 模板每页最好在备注区写清楚本页需要什么内容。
 - 图片型 PDF 和 PNG/JPG 会使用本地 PaddleOCR。
 - 目录页、章节页、附件核对表页默认保留模板内容，避免误填正文。
