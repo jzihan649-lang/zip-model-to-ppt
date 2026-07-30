@@ -12,6 +12,27 @@ Copy-Item .env.example .env
 streamlit run app.py --server.port 8502
 ```
 
+## ZIP 内嵌 RAR 支持
+
+网页上传的资料包仍然必须是 `.zip` 文件。项目可以继续解压 ZIP 内部嵌套的 ZIP 或 RAR 文件。
+
+Python 的标准库可以直接解压 ZIP，不需要安装额外软件。若上传的 ZIP 内包含 RAR 文件，除了安装 `requirements.txt` 中的 `rarfile` 依赖外，Windows 还需要安装 [7-Zip](https://www.7-zip.org/)：
+
+1. 安装 64 位 7-Zip。
+2. 将 7-Zip 安装目录加入系统 `PATH`，默认目录通常为：
+
+   ```text
+   C:\Program Files\7-Zip
+   ```
+
+3. 重新打开 VS Code 或 PowerShell，运行以下命令验证：
+
+   ```powershell
+   7z
+   ```
+
+如果终端显示 7-Zip 的帮助信息，说明配置成功。未安装或未正确配置 7-Zip 时，普通 ZIP 仍可正常处理，但 ZIP 内的 RAR 文件会被跳过并记录警告。
+
 ## 使用火山方舟
 
 火山方舟可按 OpenAI-compatible API 调用。`.env` 建议这样配置：
