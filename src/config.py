@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 
@@ -12,12 +13,19 @@ SUPPORTED_EXTENSIONS = {
     ".docx",
     ".xlsx",
     ".xlsm",
+    ".xls",
     ".csv",
     ".png",
     ".jpg",
     ".jpeg",
     ".txt",
 }
+
+NESTED_ZIP_ENABLED = os.getenv("NESTED_ZIP_ENABLED", "1") == "1"
+NESTED_ZIP_MAX_DEPTH = int(os.getenv("NESTED_ZIP_MAX_DEPTH", "2"))
+NESTED_ZIP_MAX_FILES = int(os.getenv("NESTED_ZIP_MAX_FILES", "5000"))
+NESTED_ZIP_MAX_TOTAL_EXTRACTED_MB = int(os.getenv("NESTED_ZIP_MAX_TOTAL_EXTRACTED_MB", "2048"))
+NESTED_ZIP_MAX_ARCHIVE_MB = int(os.getenv("NESTED_ZIP_MAX_ARCHIVE_MB", "1536"))
 
 
 def ensure_data_dirs() -> None:

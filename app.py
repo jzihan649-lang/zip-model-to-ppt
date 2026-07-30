@@ -194,6 +194,8 @@ if run:
     processor = ZipProcessor()
     files = processor.extract(zip_path, extracted_dir)
     st.write(f"发现 {len(files)} 个支持解析的文件。")
+    for warning in processor.warnings:
+        st.warning(warning)
     progress.progress(8)
 
     status.write("解析 PPT 模板并识别页面类型...")

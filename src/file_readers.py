@@ -23,7 +23,7 @@ class FileReader:
             return self._parse_pdf(path, base_dir)
         if suffix == ".docx":
             return self._parse_docx(path, base_dir)
-        if suffix in {".xlsx", ".xlsm"}:
+        if suffix in {".xlsx", ".xlsm", ".xls"}:
             return self._parse_excel(path, base_dir)
         if suffix == ".csv":
             return self._parse_csv(path, base_dir)
@@ -52,6 +52,8 @@ class FileReader:
 
     def _parse_pdf(self, path: Path, base_dir: Path) -> list[ParsedChunk]:
         chunks: list[ParsedChunk] = []
+        if not self._has_pdf_header(path):
+            raise ValueError("文件后缀是 .pdf，但内容不是标准 PDF（文件头不是 %PDF），可能已损坏、加密或从压缩包中异常提取")
         doc = fitz.open(path)
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
@@ -70,6 +72,13 @@ class FileReader:
                     chunks.append(self._chunk(path, base_dir, "pdf", f"第 {idx} 页", text))
         doc.close()
         return chunks
+
+    def _has_pdf_header(self, path: Path) -> bool:
+        try:
+            with path.open("rb") as file:
+                return file.read(5).startswith(b"%PDF")
+        except OSError:
+            return False
 
     def _parse_docx(self, path: Path, base_dir: Path) -> list[ParsedChunk]:
         doc = Document(path)
