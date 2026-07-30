@@ -374,12 +374,12 @@ def _timeline_circle_shapes(slide) -> list:
 def _timeline_nodes(plan: PagePlan) -> list[tuple[str, str]]:
     rows = plan.slots.table_rows
     nodes = _timeline_nodes_from_table(rows)
-    if not nodes:
-        for table in plan.slots.extra_tables:
-            if str(table.get("title", "")) in {"完整历史沿革表", "history_events"}:
-                nodes = _timeline_nodes_from_table(table.get("rows") or [])
-                if nodes:
-                    break
+    for table in plan.slots.extra_tables:
+        if str(table.get("title", "")) in {"完整历史沿革表", "history_events"}:
+            extra_nodes = _timeline_nodes_from_table(table.get("rows") or [])
+            if extra_nodes:
+                nodes = _dedupe_sort_timeline_nodes([*nodes, *extra_nodes])
+                break
     if nodes:
         return _dedupe_sort_timeline_nodes(nodes)
     text = "\n".join([*plan.slots.bullets, plan.slots.body])
@@ -398,7 +398,7 @@ def _timeline_nodes_from_table(rows: list[list[str]]) -> list[tuple[str, str]]:
         for idx in range(1, min(len(time_row), len(event_row))):
             date = str(time_row[idx]).strip()
             event = str(event_row[idx]).strip()
-            if date and event and not _looks_like_prompt(date) and not _looks_like_prompt(event):
+            if date and event and not _looks_like_prompt(date) and not _looks_like_prompt(event) and not _is_low_value_timeline_event(event):
                 nodes.append((_short_date(date), event))
         if nodes:
             return _dedupe_sort_timeline_nodes(nodes)
@@ -407,9 +407,22 @@ def _timeline_nodes_from_table(rows: list[list[str]]) -> list[tuple[str, str]]:
         if len(row) >= 2:
             date = str(row[0]).strip()
             event = str(row[1]).strip()
-            if re.search(r"(?:19|20)\d{2}", date) and event and not _looks_like_prompt(date):
+            if _is_low_value_timeline_event(event) and len(row) >= 4:
+                fallback_event = str(row[3]).strip()
+                if not _is_low_value_timeline_event(fallback_event):
+                    event = fallback_event
+            if re.search(r"(?:19|20)\d{2}", date) and event and not _looks_like_prompt(date) and not _is_low_value_timeline_event(event):
                 nodes.append((_short_date(date), event))
     return _merge_timeline_nodes_by_date(nodes)
+
+
+def _is_low_value_timeline_event(event: str) -> bool:
+    compact = re.sub(r"\s+", "", str(event)).strip()
+    if not compact:
+        return True
+    if compact.startswith("-"):
+        return True
+    return compact in {"成立日期", "设立日期", "注册日期"}
 
 
 def _dedupe_sort_timeline_nodes(nodes: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -455,13 +468,15 @@ def _short_date(text: str) -> str:
     return f"{year}.{int(month)}" if month else year
 
 
-def _add_timeline_caption(slide, circle, event: str) -> None:
+def _add_timeline_caption(slide, circle, event: str, max_bottom: int | None = None) -> None:
     if not event:
         return
-    left = int(circle.left - circle.width * 0.35)
+    left = int(circle.left - circle.width * 0.62)
     top = int(circle.top + circle.height + 0.08 * EMU_PER_INCH)
-    width = int(circle.width * 1.7)
-    height = int(0.58 * EMU_PER_INCH)
+    width = int(circle.width * 2.24)
+    height = int(1.08 * EMU_PER_INCH)
+    if max_bottom:
+        height = max(int(0.72 * EMU_PER_INCH), min(height, int(max_bottom - top)))
     box = slide.shapes.add_textbox(left, top, width, height)
     _set_text_fit(
         box,
@@ -469,7 +484,9 @@ def _add_timeline_caption(slide, circle, event: str) -> None:
         bold=False,
         preferred_size=min(TIMELINE_CAPTION_MAX_FONT_SIZE, TIMELINE_CAPTION_MIN_FONT_SIZE),
         min_size=TIMELINE_CAPTION_MIN_FONT_SIZE,
+        allow_truncate=False,
         font_name=TIMELINE_CAPTION_FONT_NAME,
+        max_size=TIMELINE_CAPTION_MAX_FONT_SIZE,
     )
 
 
@@ -501,7 +518,7 @@ def _draw_dynamic_timeline(slide, nodes: list[tuple[str, str]], template_circles
     right = max(shape.left + shape.width for shape in template_circles) + int(0.55 * EMU_PER_INCH)
     top = min(shape.top for shape in template_circles)
     circle_size = int(0.76 * EMU_PER_INCH) if per_row >= 6 else int(0.9 * EMU_PER_INCH)
-    row_gap = int(1.45 * EMU_PER_INCH)
+    row_gap = int(1.75 * EMU_PER_INCH)
 
     for row_idx in range(rows):
         row_nodes = nodes[row_idx * per_row : (row_idx + 1) * per_row]
@@ -523,7 +540,8 @@ def _draw_dynamic_timeline(slide, nodes: list[tuple[str, str]], template_circles
             circle = slide.shapes.add_shape(MSO_SHAPE.OVAL, cx - int(circle_size / 2), y, circle_size, circle_size)
             _style_timeline_circle(circle)
             _set_text_fit(circle, date, bold=False, preferred_size=11, min_size=8)
-            _add_timeline_caption(slide, circle, event)
+            max_bottom = top + (row_idx + 1) * row_gap - int(0.06 * EMU_PER_INCH) if row_idx < rows - 1 else None
+            _add_timeline_caption(slide, circle, event, max_bottom=max_bottom)
 
 
 def _style_timeline_circle(shape) -> None:
@@ -824,20 +842,127 @@ def _fill_tables(slide, plan: PagePlan) -> None:
     if not table_shapes:
         return
 
-    generated = plan.slots.table_rows
+    table_candidates = _table_candidates(plan)
+    used_candidates: set[int] = set()
     for table_idx, shape in enumerate(table_shapes):
-        table_generated = generated
-        if plan.slots.extra_tables and table_idx < len(plan.slots.extra_tables):
-            if len(table_shapes) == 1 and len(plan.slots.extra_tables) > 1:
-                table_generated = _combined_extra_table_rows(plan.slots.extra_tables) or generated
-            else:
-                table_generated = plan.slots.extra_tables[table_idx].get("rows") or generated
         blueprint = plan.table_blueprints[table_idx] if table_idx < len(plan.table_blueprints) else _read_table(shape)
+        table_generated = _select_generated_table_for_blueprint(table_candidates, blueprint, used_candidates, allow_reuse=len(table_shapes) == 1)
+        if table_generated:
+            used_candidates.add(id(table_generated))
         table_generated = _generated_for_template_table(table_generated, blueprint)
-        if _should_rebuild_table_shape(table_generated, shape, plan):
+        if _should_rebuild_table_shape(table_generated, shape, plan) and not _key_value_table_has_extra_labels(table_generated, blueprint):
             _rebuild_table_shape(slide, shape, table_generated)
             continue
         _fill_one_table(shape, blueprint, table_generated)
+
+
+def _table_candidates(plan: PagePlan) -> list[list[list[str]]]:
+    candidates: list[list[list[str]]] = []
+    if plan.slots.table_rows:
+        candidates.append(plan.slots.table_rows)
+        candidates.extend(_split_mixed_key_value_and_tabular_rows(plan.slots.table_rows))
+    for table in plan.slots.extra_tables:
+        rows = table.get("rows") or []
+        if rows:
+            candidates.append(rows)
+            candidates.extend(_split_mixed_key_value_and_tabular_rows(rows))
+    if len(candidates) > 1 and plan.slots.extra_tables:
+        combined = _combined_extra_table_rows(plan.slots.extra_tables)
+        if combined:
+            candidates.append(combined)
+    return candidates
+
+
+def _split_mixed_key_value_and_tabular_rows(rows: list[list[str]]) -> list[list[list[str]]]:
+    split: list[list[list[str]]] = []
+    if not rows:
+        return split
+    for idx, row in enumerate(rows):
+        if _looks_like_table_header(row) and idx > 0:
+            kv = rows[:idx]
+            tabular = rows[idx:]
+            if kv:
+                split.append(kv)
+            if len(tabular) >= 2:
+                split.append(tabular)
+            break
+    return split
+
+
+def _looks_like_table_header(row: list[str]) -> bool:
+    labels = [_normalize_label(str(cell)) for cell in row if str(cell).strip()]
+    if len(labels) < 2:
+        return False
+    header_words = {
+        "持股员工姓名",
+        "职务",
+        "出资金额",
+        "出资比例",
+        "姓名",
+        "金额",
+        "比例",
+        "资质名称",
+        "荣誉名称",
+        "取得日期",
+        "获奖日期",
+        "颁奖部门",
+    }
+    return sum(1 for label in labels if any(word in label or label in word for word in header_words)) >= 2
+
+
+def _select_generated_table_for_blueprint(
+    candidates: list[list[list[str]]],
+    blueprint: list[list[str]],
+    used_candidates: set[int],
+    allow_reuse: bool = False,
+) -> list[list[str]]:
+    if not candidates:
+        return []
+    scored = []
+    for rows in candidates:
+        if not allow_reuse and id(rows) in used_candidates:
+            continue
+        score = _table_blueprint_match_score(rows, blueprint)
+        scored.append((score, rows))
+    if not scored:
+        return []
+    score, rows = max(scored, key=lambda item: item[0])
+    if len(candidates) > 1 and score <= 0:
+        return []
+    return rows
+
+
+def _table_blueprint_match_score(rows: list[list[str]], blueprint: list[list[str]]) -> int:
+    if not rows:
+        return -1
+    generated_labels = _table_label_set(rows)
+    blueprint_labels = _table_label_set(blueprint)
+    score = len(generated_labels & blueprint_labels) * 10
+    generated_text = _normalize_label(" ".join(" ".join(str(cell) for cell in row) for row in rows[:4]))
+    blueprint_text = _normalize_label(" ".join(" ".join(str(cell) for cell in row) for row in blueprint[:4]))
+    for label in generated_labels:
+        if label and label in blueprint_text:
+            score += 3
+    for label in blueprint_labels:
+        if label and label in generated_text:
+            score += 3
+    return score
+
+
+def _table_label_set(rows: list[list[str]]) -> set[str]:
+    labels: set[str] = set()
+    if not rows:
+        return labels
+    for cell in rows[0]:
+        label = _normalize_label(str(cell))
+        if len(label) >= 2:
+            labels.add(label)
+    for row in rows:
+        if row:
+            label = _normalize_label(str(row[0]))
+            if len(label) >= 2:
+                labels.add(label)
+    return labels
 
 
 def _combined_extra_table_rows(tables: list[dict]) -> list[list[str]]:
@@ -859,7 +984,7 @@ def _fill_one_table(shape, blueprint: list[list[str]], generated: list[list[str]
     col_count = len(table.columns)
     if not generated:
         return
-    if _should_direct_replace_table(generated, row_count, col_count):
+    if _should_direct_replace_table(generated, row_count, col_count) and not _key_value_table_has_extra_labels(generated, blueprint):
         _replace_table_cells(shape, generated)
         return
 
@@ -881,13 +1006,16 @@ def _fill_one_table(shape, blueprint: list[list[str]], generated: list[list[str]
             _set_cell_text(cell, value, style)
             filled_count += 1
 
-    if _should_replace_table(generated, row_count, col_count, filled_count, target_count):
+    if _should_replace_table(generated, row_count, col_count, filled_count, target_count) and not _key_value_table_has_extra_labels(generated, blueprint):
         _replace_table_cells(shape, generated)
 
 
 def _generated_for_template_table(generated: list[list[str]], blueprint: list[list[str]]) -> list[list[str]]:
     if not generated or not blueprint:
         return generated
+    aligned = _align_key_value_table_to_header(generated, blueprint)
+    if aligned:
+        return aligned
     blueprint_text = "\n".join(" ".join(str(cell) for cell in row) for row in blueprint)
     generated_map = {str(row[0]).strip(): row for row in generated[1:] if row}
 
@@ -918,6 +1046,71 @@ def _generated_for_template_table(generated: list[list[str]], blueprint: list[li
     if "\u5e74\u9f84\u6bb5" in blueprint_text:
         return [["\u5e74\u9f84\u6bb5", "\u539f\u4eba\u6570", "\u73b0\u4eba\u6570"], ["\u8d44\u6599\u672a\u62ab\u9732", "", "\u8d44\u6599\u672a\u62ab\u9732"]]
     return generated
+
+
+def _align_key_value_table_to_header(generated: list[list[str]], blueprint: list[list[str]]) -> list[list[str]]:
+    if not _is_key_value_table(generated):
+        return []
+    header = _best_header_row(blueprint)
+    if len(header) < 2:
+        return []
+    kv_rows = [row for row in generated if len(row) >= 2 and str(row[0]).strip() and str(row[1]).strip()]
+    if len(kv_rows) < 2:
+        return []
+    value_by_key = {_normalize_label(str(row[0])): str(row[1]).strip() for row in kv_rows}
+    values: list[str] = []
+    matched = 0
+    for label in header:
+        key = _normalize_label(str(label))
+        value = value_by_key.get(key, "")
+        if not value:
+            value = _fuzzy_table_value(value_by_key, key)
+        if value:
+            matched += 1
+        values.append(value)
+    if matched < 2:
+        return []
+    return [header, values]
+
+
+def _best_header_row(blueprint: list[list[str]]) -> list[str]:
+    best: list[str] = []
+    best_count = 0
+    for row in blueprint:
+        labels = [str(cell).strip() for cell in row if str(cell).strip()]
+        count = sum(1 for label in labels if not _looks_like_prompt(label))
+        if count > best_count:
+            best = [str(cell).strip() for cell in row]
+            best_count = count
+    return best
+
+
+def _fuzzy_table_value(value_by_key: dict[str, str], key: str) -> str:
+    for source_key, value in value_by_key.items():
+        if key and source_key and (key in source_key or source_key in key):
+            return value
+    return ""
+
+
+def _key_value_table_has_extra_labels(generated: list[list[str]], blueprint: list[list[str]]) -> bool:
+    if not _is_key_value_table(generated):
+        return False
+    kv_rows = [row for row in generated if len(row) >= 2 and str(row[0]).strip()]
+    if len(kv_rows) < 3:
+        return False
+    generated_labels = {_normalize_label(str(row[0])) for row in kv_rows if len(_normalize_label(str(row[0]))) >= 2}
+    blueprint_labels = _table_label_set(blueprint)
+    if not generated_labels or not blueprint_labels:
+        return False
+    extra_labels = generated_labels - blueprint_labels
+    return bool(extra_labels) and bool(generated_labels & blueprint_labels)
+
+
+def _is_key_value_table(rows: list[list[str]]) -> bool:
+    nonempty_rows = [[str(cell).strip() for cell in row if str(cell).strip()] for row in rows if any(str(cell).strip() for cell in row)]
+    if len(nonempty_rows) < 2:
+        return False
+    return max((len(row) for row in nonempty_rows), default=0) <= 2
 
 
 def _should_replace_table(generated: list[list[str]], row_count: int, col_count: int, filled_count: int, target_count: int) -> bool:
@@ -1420,9 +1613,11 @@ def _counts_as_occupied(shape, prs: Presentation) -> bool:
 
 
 def _should_add_side_visual(plan: PagePlan, runtime_tables: list) -> bool:
+    if plan.slide_type == "equity_structure" and plan.slots.image_path:
+        return True
     if _max_plan_table_rows(plan) > 5 or _max_runtime_table_rows(runtime_tables) > 5:
         return False
-    if plan.slide_type in {"cover", "section_divider", "timeline", "equity_structure", "financial_table"}:
+    if plan.slide_type in {"cover", "section_divider", "timeline", "financial_table"}:
         return False
     if not plan.slots.image_path:
         return False
@@ -1728,6 +1923,9 @@ def _fit_image_box(image_path: Path, target) -> tuple[int, int, int, int]:
 
 
 def _resolve_image(extracted_dir: Path, image_path: str) -> Path | None:
+    pdf_image = _resolve_pdf_page_image(extracted_dir, image_path)
+    if pdf_image:
+        return pdf_image
     wanted = image_path.replace("\\", "/").split("/")[-1].lower()
     if not wanted:
         return None
@@ -1735,6 +1933,41 @@ def _resolve_image(extracted_dir: Path, image_path: str) -> Path | None:
         if path.is_file() and path.name.lower() == wanted and path.suffix.lower() in {".png", ".jpg", ".jpeg"}:
             return path
     return None
+
+
+def _resolve_pdf_page_image(extracted_dir: Path, image_path: str) -> Path | None:
+    if ".pdf" not in image_path.lower():
+        return None
+    match = re.search(r"(.+?\.pdf)(?:#|$)", image_path, flags=re.IGNORECASE)
+    if not match:
+        return None
+    pdf_ref = match.group(1).replace("\\", "/")
+    page_match = re.search(r"第\s*(\d+)\s*页", image_path)
+    page_number = int(page_match.group(1)) if page_match else 1
+    pdf_name = Path(pdf_ref).name.lower()
+    pdf_path = None
+    for path in extracted_dir.rglob("*.pdf"):
+        normalized = str(path.relative_to(extracted_dir)).replace("\\", "/").lower()
+        if normalized == pdf_ref.lower() or path.name.lower() == pdf_name:
+            pdf_path = path
+            break
+    if not pdf_path:
+        return None
+    out_dir = extracted_dir / "_generated_visuals"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    output = out_dir / f"{pdf_path.stem}_page_{page_number}.png"
+    if output.exists():
+        return output
+    try:
+        import fitz
+
+        with fitz.open(pdf_path) as doc:
+            page_index = max(0, min(page_number - 1, len(doc) - 1))
+            pix = doc[page_index].get_pixmap(matrix=fitz.Matrix(1.7, 1.7), alpha=False)
+            pix.save(output)
+        return output
+    except Exception:
+        return None
 
 
 def _shape_text(shape) -> str:

@@ -17,8 +17,8 @@ from src.models import ContentPlan, PagePlan, ParsedChunk
 from src.utils import truncate_text
 
 
-VISUAL_TYPES = {"market_analysis", "market_user", "employee_composition", "organization", "photo_page", "normal_bullet", "qualification", "patent_ip"}
-NO_VISUAL_TYPES = {"cover", "toc", "declaration", "section_divider", "preserve_after_section", "timeline", "equity_structure", "financial_table"}
+VISUAL_TYPES = {"market_analysis", "market_user", "employee_composition", "organization", "photo_page", "normal_bullet", "qualification", "patent_ip", "equity_structure"}
+NO_VISUAL_TYPES = {"cover", "toc", "declaration", "section_divider", "preserve_after_section", "timeline", "financial_table"}
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg"}
 
 
@@ -191,6 +191,7 @@ class VisualAgent:
                 item.update({"status": kind, "image_path": image_path})
 
             report.append(item)
+        self._dedupe_repeated_visuals(enhanced, report)
         return enhanced, report
 
     def _required_source_visual(
@@ -199,7 +200,17 @@ class VisualAgent:
         image_chunks: list[ParsedChunk],
         pdf_chunks: list[ParsedChunk],
     ) -> tuple[str, str, str] | None:
-        if self._page_visual_category(page) != "organization":
+        page_category = self._page_visual_category(page)
+        if page_category == "equity":
+            keywords = ["股权结构", "股权架构", "股东结构", "股东信息", "持股比例", "shareholding", "equity"]
+            image_path = self._choose_relevant_image(page, image_chunks, query_tokens=keywords)
+            if image_path:
+                return ("image", image_path, "股权结构资料图")
+            crop_path = self._try_crop_pdf(page, pdf_chunks, query_tokens=keywords)
+            if crop_path:
+                return ("pdf_crop", crop_path, "股权结构资料截图")
+            return None
+        if page_category != "organization":
             return None
         keywords = ["组织架构", "组织结构", "组织架构图", "部门", "总经理"]
         image_path = self._choose_relevant_image(page, image_chunks, query_tokens=keywords)
@@ -221,6 +232,10 @@ class VisualAgent:
     def _ppt_visual_blocked(self, page: PagePlan) -> bool:
         text = self._page_text(page)
         blocked = [
+            "投资亮点",
+            "投资逻辑",
+            "项目战略性分析",
+            "战略项目分析",
             "项目战略性分析",
             "战略项目分析",
             "投资资金实际用途",
@@ -508,10 +523,12 @@ class VisualAgent:
         image_category = self._image_visual_category(image_text)
         if page_category in {"strategy", "funds", "risk"}:
             return False
+        if page_category == "equity":
+            return image_category == "equity"
         if page_category == "employee":
-            return image_category in {"employee", "organization"}
+            return image_category == "employee"
         if page_category == "organization":
-            return image_category in {"organization", "employee"}
+            return image_category == "organization"
         if page_category == "product" and image_category == "organization":
             return False
         if not image_category:
@@ -519,7 +536,7 @@ class VisualAgent:
         if image_category == "decorative":
             return False
         if image_category == "organization":
-            return page_category in {"organization", "employee"}
+            return page_category == "organization"
         if image_category == "qualification":
             return page_category in {"qualification", "patent"}
         if image_category == "product":
@@ -527,11 +544,15 @@ class VisualAgent:
         if image_category == "market":
             return page_category in {"market", "product"}
         if image_category == "employee":
-            return page_category in {"employee", "organization"}
+            return page_category == "employee"
+        if image_category == "equity":
+            return page_category == "equity"
         return image_category == page_category
 
     def _page_visual_category(self, page: PagePlan) -> str:
         text = self._page_text(page)
+        if page.slide_type == "equity_structure" or any(word in text for word in ["股权结构", "股权变化", "股东结构", "持股比例"]):
+            return "equity"
         if any(word in text for word in ["项目战略性分析", "战略项目分析"]):
             return "strategy"
         if any(word in text for word in ["投资资金实际用途", "资金实际用途", "资金用途"]):
@@ -553,6 +574,8 @@ class VisualAgent:
         return "generic"
 
     def _image_visual_category(self, text: str) -> str:
+        if any(word in text for word in ["股权结构", "股权架构", "股东结构", "持股比例", "股东名称", "shareholding", "equity"]):
+            return "equity"
         if any(word in text for word in ["image_tag:decorative", "image_tag:tiny", "页眉", "页脚"]):
             return "decorative"
         if any(word in text for word in ["组织架构", "组织结构", "部门", "架构图"]):

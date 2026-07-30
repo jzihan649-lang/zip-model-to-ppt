@@ -555,6 +555,8 @@ class AiWriter:
             return slots
         qualification_rows = [row for row in rows if row[0] == "qualification"]
         honor_rows = [row for row in rows if row[0] == "honor"]
+        qualification_rows = self._dedupe_qualification_display_rows(qualification_rows)
+        honor_rows = self._dedupe_qualification_display_rows(honor_rows)
         slots.title = slots.title or "\u4f01\u4e1a\u8363\u8a89\u4e0e\u8d44\u8d28"
         slots.table_rows = []
         slots.extra_tables = []
@@ -908,6 +910,52 @@ class AiWriter:
             "交易合规性分析等资料，再据此补充正文。该页不应填入资产负债表、利润表、现金流量表等普通财务报表。"
         )
         return slots
+
+    def _dedupe_qualification_display_rows(self, rows: list[list[str]]) -> list[list[str]]:
+        best_by_key: dict[str, list[str]] = {}
+        order: list[str] = []
+        for row in rows:
+            if len(row) < 2:
+                continue
+            normalized_name = self._normalize_qualification_display_name(str(row[1]))
+            if not normalized_name:
+                continue
+            key = re.sub(r"\W+", "", normalized_name.lower())
+            clean_row = [*row]
+            clean_row[1] = normalized_name
+            if key not in best_by_key:
+                best_by_key[key] = clean_row
+                order.append(key)
+                continue
+            old = best_by_key[key]
+            if self._qualification_row_quality(clean_row) > self._qualification_row_quality(old):
+                best_by_key[key] = clean_row
+        return [best_by_key[key] for key in order]
+
+    def _normalize_qualification_display_name(self, name: str) -> str:
+        clean = re.sub(r"\s+", "", str(name)).strip("：:，,。；;（）()")
+        if not clean:
+            return ""
+        aliases = [
+            ("国家高新技术企业", ["国家高新技术企业", "高新技术企业"]),
+            ("专精特新中小企业", ["省级专精特新中小企业", "江苏省专精特新中小企业", "浙江省专精特新中小企业", "国家专精特新", "22年专精特新", "专精特新"]),
+            ("企业研究开发中心", ["嘉兴市高新技术研究开发中心", "绍兴市企业研究开发中心", "市级企业研发中心", "企业研发中心", "研究开发中心"]),
+        ]
+        for canonical, values in aliases:
+            if any(value in clean for value in values):
+                return canonical
+        return truncate_text(clean, 60)
+
+    def _qualification_row_quality(self, row: list[str]) -> int:
+        score = 0
+        for value in row[2:]:
+            text = str(value).strip()
+            if text and text != "资料未明确":
+                score += 5
+            if re.search(r"(?:19|20)\d{2}", text):
+                score += 3
+        score += min(len(str(row[1])), 20)
+        return score
 
     def _is_market_user_page(self, req: SlideRequirement) -> bool:
         text = f"{req.title}\n{req.requirement}"
@@ -1290,10 +1338,9 @@ class AiWriter:
                 and (len(row) < 3 or str(row[2]) != "股权变更")
             ]
         structured_rows = self._timeline_rows_from_structured_memory(chunks)
-        if structured_rows and not include_equity:
-            candidates = structured_rows
-        else:
-            candidates = self._timeline_rows_from_text("\n".join([*slots.bullets, slots.body]), include_equity=include_equity)
+        candidates = structured_rows if structured_rows and not include_equity else []
+        if not candidates or len(candidates) < 4:
+            candidates.extend(self._timeline_rows_from_text("\n".join([*slots.bullets, slots.body]), include_equity=include_equity))
             for chunk in chunks:
                 if not any(tag in chunk.tags for tag in ["history", "equity", "market", "pdf", "excel"]):
                     continue
