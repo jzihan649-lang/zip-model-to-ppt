@@ -41,6 +41,15 @@ class PptLayoutRuleAgent:
 
         has_template_table = bool(slide.table_blueprints)
         has_generated_table = bool(slide.slots.table_rows or slide.slots.extra_tables)
+        if has_template_table and not has_generated_table:
+            blueprints = [self._reviewable_blueprint(rows) for rows in slide.table_blueprints if rows]
+            if blueprints:
+                slide.slots.table_rows = blueprints[0]
+                slide.slots.extra_tables = [
+                    {"title": f"模板表格 {idx + 2}", "rows": rows}
+                    for idx, rows in enumerate(blueprints[1:])
+                ]
+                has_generated_table = True
         row_count = self._largest_table_rows(slide)
 
         if slide.slide_type in {"financial_table", "equity_structure", "timeline", "patent_ip"}:
@@ -83,3 +92,14 @@ class PptLayoutRuleAgent:
             rows = table.get("rows") or table.get("table_rows") or []
             counts.append(len(rows))
         return max(counts, default=0)
+
+    def _reviewable_blueprint(self, rows: list[list[str]]) -> list[list[str]]:
+        copied = [[str(cell).strip() for cell in row] for row in rows]
+        if not copied:
+            return copied
+        for row_idx, row in enumerate(copied):
+            for col_idx, value in enumerate(row):
+                if value or row_idx == 0 or col_idx < 2:
+                    continue
+                row[col_idx] = "待补充"
+        return copied

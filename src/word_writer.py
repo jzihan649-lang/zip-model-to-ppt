@@ -42,13 +42,16 @@ def write_review_docx(content_plan: ContentPlan, output_path: Path) -> Path:
                 for bullet in slide.slots.bullets:
                     doc.add_paragraph(bullet, style="List Bullet")
 
-            if slide.slots.table_rows:
+            review_rows = slide.slots.table_rows
+            if not review_rows and slide.table_blueprints:
+                review_rows = slide.table_blueprints[0]
+            if review_rows:
                 doc.add_paragraph("表格草稿：")
-                table = doc.add_table(rows=0, cols=max(len(row) for row in slide.slots.table_rows))
-                for row in slide.slots.table_rows:
+                table = doc.add_table(rows=0, cols=max(len(row) for row in review_rows))
+                for row in review_rows:
                     cells = table.add_row().cells
                     for idx, value in enumerate(row):
-                        cells[idx].text = str(value)
+                        cells[idx].text = str(value) if str(value).strip() else "待补充"
 
             if slide.slots.extra_tables:
                 for block in slide.slots.extra_tables:

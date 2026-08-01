@@ -61,6 +61,7 @@ class AiWriter:
         progress_callback=None,
     ) -> ContentPlan:
         slides: list[PagePlan] = []
+        self.target_company = self._infer_target_company(chunks)
         financial_roles = self._financial_statement_roles(requirements)
         for req in requirements:
             if progress_callback:
@@ -70,12 +71,44 @@ class AiWriter:
                 slides.append(self._preserve_plan(req))
                 continue
 
-            relevant = self.evidence_agent.retrieve(req, chunks)
-            slides.append(self._write_slide(req, relevant, financial_roles.get(req.slide_number), all_chunks=chunks))
+            scoped_chunks = self._company_scoped_chunks(req, chunks)
+            relevant = self.evidence_agent.retrieve(req, scoped_chunks)
+            slides.append(self._write_slide(req, relevant, financial_roles.get(req.slide_number), all_chunks=scoped_chunks))
             if self.request_delay > 0:
                 time.sleep(self.request_delay)
         self._dedupe_repeated_tables(slides)
         return ContentPlan(slides=slides)
+
+    def _infer_target_company(self, chunks: list[ParsedChunk]) -> str:
+        counts: dict[str, int] = {}
+        pattern = re.compile(r"[\u4e00-\u9fffA-Za-z0-9（）()]{2,42}?(?:股份有限公司|有限公司)")
+        for chunk in chunks:
+            normalized_file = str(chunk.file).replace("\\", "/")
+            if normalized_file.startswith("行业/"):
+                continue
+            sample = f"{chunk.file}\n{chunk.summary}\n{chunk.text[:1000]}"
+            for name in pattern.findall(sample):
+                clean = re.sub(r"^[^\u4e00-\u9fffA-Za-z0-9]+", "", name)
+                if 6 <= len(clean) <= 46:
+                    counts[clean] = counts.get(clean, 0) + 1
+        return max(counts, key=counts.get) if counts else ""
+
+    def _company_scoped_chunks(self, req: SlideRequirement, chunks: list[ParsedChunk]) -> list[ParsedChunk]:
+        target = getattr(self, "target_company", "")
+        req_text = f"{req.title}\n{req.requirement}"
+        company_specific = req.slide_type in {"equity_structure", "timeline", "organization", "team"} or any(
+            word in req_text for word in ["股权", "员工", "组织架构", "发展历程"]
+        )
+        if not target or not company_specific:
+            return chunks
+        pattern = re.compile(r"[\u4e00-\u9fffA-Za-z0-9（）()]{2,42}?(?:股份有限公司|有限公司)")
+        scoped: list[ParsedChunk] = []
+        for chunk in chunks:
+            sample = f"{chunk.file}\n{chunk.summary}\n{chunk.text[:1800]}"
+            companies = set(pattern.findall(sample))
+            if target in sample or not companies:
+                scoped.append(chunk)
+        return scoped or chunks
 
     def _preserve_plan(self, req: SlideRequirement) -> PagePlan:
         preserve_template = req.slide_type in {"toc", "declaration", "preserve_after_section"}
@@ -1338,14 +1371,17 @@ class AiWriter:
                 and (len(row) < 3 or str(row[2]) != "股权变更")
             ]
         structured_rows = self._timeline_rows_from_structured_memory(chunks)
+        narrative_text = "\n".join([*slots.bullets, slots.body])
+        narrative_rows = self._timeline_rows_from_narrative(narrative_text, include_equity=include_equity)
         candidates = structured_rows if structured_rows and not include_equity else []
-        if not candidates or len(candidates) < 4:
-            candidates.extend(self._timeline_rows_from_text("\n".join([*slots.bullets, slots.body]), include_equity=include_equity))
+        candidates.extend(narrative_rows)
+        if len(candidates) < 4:
             for chunk in chunks:
-                if not any(tag in chunk.tags for tag in ["history", "equity", "market", "pdf", "excel"]):
+                if not self._timeline_chunk_is_relevant(chunk):
                     continue
                 candidates.extend(self._timeline_rows_from_text(chunk.text, include_equity=include_equity))
-        merged = self._dedupe_timeline_rows([*existing, *candidates])
+        seed_rows = candidates if len(candidates) >= 3 else [*existing, *candidates]
+        merged = self._dedupe_timeline_rows(seed_rows)
         if merged:
             complete_rows = self._order_timeline_rows_for_display(merged)
             selected_rows = self._select_timeline_rows_for_ppt(complete_rows)
@@ -1834,10 +1870,10 @@ class AiWriter:
         return self._drop_late_duplicate_start_events(sorted(cleaned, key=lambda row: self._timeline_sort_key(row[0])))
 
     def _align_timeline_date_with_event(self, date: str, event: str) -> str:
-        event_year = re.search(r"(?:19|20)\d{2}", event)
+        event_year = re.match(r"\s*((?:19|20)\d{2})", event)
         date_year = re.search(r"(?:19|20)\d{2}", date)
-        if event_year and date_year and event_year.group(0) != date_year.group(0):
-            return event_year.group(0)
+        if event_year and date_year and event_year.group(1) != date_year.group(0):
+            return event_year.group(1)
         return date
 
     def _drop_late_duplicate_start_events(self, rows: list[list[str]]) -> list[list[str]]:
@@ -1858,6 +1894,8 @@ class AiWriter:
         if not match:
             return False
         year = int(match.group(0))
+        if year < 1990:
+            return False
         if year > max(datetime.now().year, 2026) + 5:
             return False
         compact = re.sub(r"\s+", "", str(event))
@@ -1875,6 +1913,14 @@ class AiWriter:
             "\u7533\u8bf7\u53d8\u66f4\u767b\u8bb0\u4e8b\u9879",
             "\u6b63\u5728\u7533\u8bf7\u529e\u7406",
             "\u4f1a\u8bae\u5730\u70b9",
+            "本月客户签收",
+            "会计凭证",
+            "发票号",
+            "合同资产",
+            "应收账款",
+            "人民币",
+            "研发费用",
+            "产品研发组",
         ]
         if any(fragment in compact for fragment in bad_fragments):
             return False
@@ -2716,6 +2762,37 @@ class AiWriter:
                 slots.body = f"本页根据资料包中的财务报表抽取{wanted_title}主要科目及金额，供后续 PPT 表格填充和人工复核。"
             slots.table_rows = []
         return slots
+
+    def _timeline_chunk_is_relevant(self, chunk: ParsedChunk) -> bool:
+        text = f"{chunk.file}\n{chunk.summary}\n{chunk.text[:1200]}"
+        financial_noise = ["序时账", "会计凭证", "发票号", "本月客户签收", "合同资产", "研发费用"]
+        if any(word in text for word in financial_noise):
+            return False
+        history_words = ["发展历程", "公司历程", "里程碑", "成立", "投产", "融资", "产业化"]
+        return "history" in chunk.tags or any(word in text for word in history_words)
+
+    def _timeline_rows_from_narrative(self, text: str, include_equity: bool = False) -> list[list[str]]:
+        rows: list[list[str]] = []
+        seen_years: set[str] = set()
+        for sentence in re.split(r"[\n。；;]+", text):
+            clean = sentence.strip(" •-，,")
+            match = re.match(r"((?:19|20)\d{2})(?:\s*(?:年)?\s*[-—–至]\s*((?:19|20)\d{2}))?年?[,:：，,]?\s*(.+)", clean)
+            if not match:
+                continue
+            start_year, end_year, event = match.groups()
+            event = event.strip(" ，,。；;")
+            if end_year:
+                event = f"{start_year}—{end_year}年{event}"
+            if self._is_low_value_timeline_event(event):
+                continue
+            event_type = self._timeline_event_type(event)
+            if not include_equity and (event_type == "股权变更" or self._is_equity_change_event(event)):
+                continue
+            if start_year in seen_years:
+                continue
+            seen_years.add(start_year)
+            rows.append([start_year, truncate_text(event, 70), event_type, "审阅稿发展历程叙述"])
+        return self._dedupe_timeline_rows(rows)
 
     def _timeline_rows_from_structured_memory(self, chunks: list[ParsedChunk]) -> list[list[str]]:
         rows: list[list[str]] = []

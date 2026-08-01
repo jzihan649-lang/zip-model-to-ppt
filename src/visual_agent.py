@@ -13,6 +13,7 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError, BadReque
 from PIL import Image, ImageDraw, ImageFont
 
 from src.ai_client import build_openai_client, normalize_provider
+from src.excel_visual import render_excel_drawing
 from src.models import ContentPlan, PagePlan, ParsedChunk
 from src.utils import truncate_text
 
@@ -47,6 +48,7 @@ class VisualAgent:
 
     def enhance(self, content_plan: ContentPlan, chunks: list[ParsedChunk]) -> tuple[ContentPlan, list[dict[str, Any]]]:
         enhanced = deepcopy(content_plan)
+        self.target_company = self._infer_target_company(enhanced)
         report: list[dict[str, Any]] = []
         image_chunks = [chunk for chunk in chunks if chunk.kind == "image"]
         pdf_chunks = [chunk for chunk in chunks if chunk.kind == "pdf"]
@@ -201,6 +203,10 @@ class VisualAgent:
         pdf_chunks: list[ParsedChunk],
     ) -> tuple[str, str, str] | None:
         page_category = self._page_visual_category(page)
+        if page_category in {"organization", "employee"}:
+            org_visual = self._try_render_org_workbook(page)
+            if org_visual:
+                return ("excel_drawing", org_visual, "组织架构图")
         if page_category == "equity":
             keywords = ["股权结构", "股权架构", "股东结构", "股东信息", "持股比例", "shareholding", "equity"]
             image_path = self._choose_relevant_image(page, image_chunks, query_tokens=keywords)
@@ -220,6 +226,18 @@ class VisualAgent:
         if crop_path:
             return ("pdf_crop", crop_path, "组织架构资料截图")
         return None
+
+    def _try_render_org_workbook(self, page: PagePlan) -> str:
+        candidates = sorted(
+            path
+            for path in self.extracted_dir.rglob("*.xlsx")
+            if any(word in path.name for word in ["组织架构", "组织结构", "架构图"])
+        )
+        if not candidates:
+            return ""
+        output = self.visual_dir / f"slide_{page.slide_number:03d}_organization.png"
+        rendered = render_excel_drawing(candidates[0], output)
+        return str(rendered.relative_to(self.extracted_dir)) if rendered else ""
 
     def _can_place_visual_on_ppt(self, page: PagePlan) -> bool:
         if self._ppt_visual_blocked(page):
@@ -269,6 +287,8 @@ class VisualAgent:
         candidates: list[tuple[int, ParsedChunk]] = []
         for chunk in [*image_chunks, *pdf_chunks]:
             text = f"{chunk.file} {chunk.location} {chunk.text} {chunk.summary}"
+            if not self._candidate_matches_target(page, text):
+                continue
             score = self._overlap_score(tokens, text)
             if chunk.kind == "image" and self._visual_category_matches(page, text):
                 score += 2
@@ -475,6 +495,8 @@ class VisualAgent:
             if self._is_low_value_image(path):
                 continue
             text = f"{chunk.file} {chunk.location} {chunk.text} {chunk.summary}"
+            if not self._candidate_matches_target(page, text):
+                continue
             score = self._overlap_score(tokens, text)
             if any(word in text for word in ["组织架构", "产品", "设备", "工艺", "产线", "客户", "市场", "资质", "证书"]):
                 score += 5
@@ -703,7 +725,11 @@ class VisualAgent:
         if not keywords:
             return ""
         scored = sorted(
-            ((self._overlap_score(keywords, f"{chunk.file} {chunk.location} {chunk.text}"), chunk) for chunk in pdf_chunks),
+            (
+                (self._overlap_score(keywords, f"{chunk.file} {chunk.location} {chunk.text}"), chunk)
+                for chunk in pdf_chunks
+                if self._candidate_matches_target(page, f"{chunk.file} {chunk.location} {chunk.text} {chunk.summary}")
+            ),
             key=lambda item: item[0],
             reverse=True,
         )
@@ -770,6 +796,24 @@ class VisualAgent:
                 page.slots.body,
             ]
         )
+
+    def _infer_target_company(self, content_plan: ContentPlan) -> str:
+        counts: dict[str, int] = {}
+        pattern = re.compile(r"[\u4e00-\u9fffA-Za-z0-9（）()]{2,42}?(?:股份有限公司|有限公司)")
+        for page in content_plan.slides:
+            text = self._page_text(page)
+            for name in pattern.findall(text):
+                counts[name] = counts.get(name, 0) + 1
+        return max(counts, key=counts.get) if counts else ""
+
+    def _candidate_matches_target(self, page: PagePlan, text: str) -> bool:
+        target = getattr(self, "target_company", "")
+        if not target or self._page_visual_category(page) not in {"equity", "organization", "employee"}:
+            return True
+        if target in text:
+            return True
+        pattern = re.compile(r"[\u4e00-\u9fffA-Za-z0-9（）()]{2,42}?(?:股份有限公司|有限公司)")
+        return not bool(pattern.search(text))
 
     def _visual_keywords(self, page: PagePlan) -> list[str]:
         text = self._page_text(page)
